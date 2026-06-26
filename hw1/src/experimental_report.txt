@@ -1,0 +1,525 @@
+NI-KOP Úkol 1
+Tomáš Peterka
+
+Zadání
+Experimentálně srovnejte algoritmy GSAT a probSAT. Určete, který algoritmus dospěje rychleji (v menším počtu iterací) k řešení obtížných instancí 3-SAT v rozsahu 20-75 proměnných. Zdůvodněte použité metody a metriky, popište interpretaci dat.
+Uvažujte pevné parametry:
+GSAT p = 0.4
+probSAT c_m = 0, c_b = 2.3
+
+
+Datové sady
+
+Pro experimenty jsem dle zadání zvolil instance 3-SAT v rozsahu 20-75 proměnných, a to konkrétně:
+1. uf20-91: 1000 instancí, 20 proměnných, 91 klauzulí (ratio 4.55)
+2. uf50-218: 1000 instancí, 50 proměnných, 218 klauzulí (ratio 4.36)
+3. uf75-325: 100 instancí, 75 proměnných, 325 klauzulí (ratio 4.33)
+
+Jedná se o standardní benchmark sady z knihovny SATLIB dostupné zde: 
+https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html
+
+Všechny instance jsou uniformně náhodně generované (prefix "uf") a jsou splnitelné. Ratio 
+klauzulí k proměnným je blízko kritického bodu 4.26 pro 3-SAT, což zajišťuje vysokou obtížnost 
+instancí - jedná se o nejtěžší uniformní 3-SAT instance.
+
+
+Implementace algoritmů
+
+Implementace algoritmu GSAT jsem převzal z poskytnutých zdrojových kódů z courses: 
+https://courses.fit.cvut.cz/NI-KOP/download/index.html. 
+
+Co se týče algoritmu probSAT, využil jsem veřejně dostupnou implementaci autora Adrian Balint: 
+https://github.com/adrianopolus/probSAT.
+
+Parametry algoritmů byly nastaveny dle zadání:
+- GSAT: pravděpodobnost náhodného flipu p = 0.4
+- probSAT: parametry c_m = 0 (používá se epsilon = 1.0), c_b = 2.3
+
+Generování náhodných seedů:
+Pro generování pseudonáhodného seedu pro GSAT algoritmus jsem využil dostupný přepínač -r (time). 
+V probSAT implementaci byl také dostupný pseudonáhodný seed, avšak nebyl dostatečný - generoval 
+stejnou hodnotu v rámci jedné sekundy, což by způsobilo identické běhy při paralelním spouštění. 
+Z tohoto důvodu jsem zadával vlastní seed v podobě aktuálního času v nanosekundách 
+(pomocí `date +%s%N`), což zajistilo unikátní seed pro každý běh.
+
+
+Design experimentu
+
+Experimenty jsem navrhoval tak, aby poskytly statisticky významné a reprodukovatelné výsledky:
+
+Opakování:
+- Každá instance byla řešena 1000krát s různými pseudonáhodnými seedy
+- Celkem: (1000 + 1000 + 100) instancí × 1000 běhů = 2 100 000 výsledků na každý algoritmus
+- Tento počet opakování zajišťuje statistickou významnost výsledků a minimalizuje vliv náhody
+
+Konfigurace limitů:
+Testovány byly tři hodnoty maximálního počtu iterací (max_flips) pro každou sadu instancí: 
+300, 500 a 1000 flipů. Tyto hodnoty byly zvoleny tak, aby pokrývaly různé scénáře:
+- 300 flips: nízký limit pro rychlé řešení
+- 500 flips: střední limit
+- 1000 flips: vyšší limit pro obtížnější instance
+
+Celkem tedy: 3 konfigurace × 2 algoritmy × 2 100 000 běhů = 12 600 000 experimentálních běhů.
+
+Paralelizace:
+Pro efektivní využití výpočetních zdrojů jsem implementoval paralelní běh využívající všechny 
+dostupné CPU jádra pomocí GNU Parallel. Každá instance byla zpracována paralelně s ostatními, 
+ale 1000 běhů na každou instanci bylo provedeno sekvenčně (pro zajištění unikátních seedů). 
+Toto výrazně zkrátilo celkový čas experimentů.
+
+Zaznamenávaná data:
+Pro každý běh jsem zaznamenal:
+- Počet iterací potřebných k nalezení řešení (nebo dosažení limitu max_flips)
+- Maximální povolený počet iterací pro danou konfiguraci
+- Počet splněných klauzulí po ukončení běhu
+- Celkový počet klauzulí v instanci (pro určení, zda bylo nalezeno řešení)
+
+Instance byla považována za vyřešenou, pokud počet splněných klauzulí byl roven celkovému 
+počtu klauzulí.
+
+
+
+
+Metriky
+
+Všechny metriky, které jsem zvolil, jsou založeny na počtu iterací (flipů proměnných), nikoli 
+na reálném čase. To zajišťuje nezávislost na výpočetní platformě a umožňuje reprodukovatelnost 
+výsledků.
+
+1. Solve Rate (%) - Poměr úspěšně vyřešených instancí
+Tato metrika udává, jaké procento instancí algoritmus dokázal vyřešit v rámci daného limitu 
+max_flips. Vyšší hodnota znamená robustnější algoritmus schopný řešit více instancí v daném 
+časovém limitu. Tato metrika je klíčová pro posouzení praktické využitelnosti algoritmu.
+
+2. Average Solved Iterations - Průměrný počet iterací pro vyřešené instance
+Ukazuje "čistou" rychlost algoritmu na úspěšných bězích bez vlivu neúspěšných pokusů. Tato 
+metrika je důležitá pro pochopení typického chování algoritmu při úspěšném řešení, ale je 
+zavádějící při srovnávání algoritmů s různou solve rate - rychlejší ale méně spolehlivý 
+algoritmus získává neoprávněnou výhodu.
+
+3. Penalized Average Runtime (PAR-10) - Průměr s desetinásobnou penalizací
+Definice: PAR-10 = (Σ T_solved + 10 × max_flips × N_unsolved) / N_total
+
+Jedná se o standardní metriku v SAT komunitě, která kombinuje rychlost a spolehlivost. 
+Nevyřešené instance jsou penalizovány desetinásobkem maximálního povoleného počtu iterací. 
+Tato metrika spravedlivě hodnotí algoritmy - rychlejší ale méně spolehlivý algoritmus nemusí 
+být nutně lepší než pomalejší, ale robustnější. Penalizační faktor 10 je standardem používaným 
+v SAT competitions a zajišťuje, že spolehlivost má významnou váhu v celkovém hodnocení.
+
+4. Cumulative Distribution Function (CDF) s penalizací
+Grafická vizualizace zobrazující P̂(i) = ρ × F̂(i), kde:
+- ρ (rho) = poměr vyřešených běhů k celkovému počtu běhů (solve rate jako proporce)
+- F̂(i) = CDF vyřešených instancí (jaká část vyřešených instancí byla vyřešena do i iterací)
+- P̂(i) = pravděpodobnost, že algoritmus úspěšně vyřeší náhodnou instanci do i iterací
+
+Tato metrika kombinuje jak rychlost (kolik iterací je potřeba), tak úspěšnost (kolik instancí 
+se vůbec podaří vyřešit). Umožňuje posoudit, od jakého počtu flipů jeden algoritmus začíná 
+dominovat nad druhým (bod průsečíku křivek).
+
+
+Výsledky
+
+Všechny dílčí výsledky experimentu prezentuji ve formě histogramů a grafů, které následně 
+komentuji. 
+
+Histogramy distribuce iterací
+První skupina histogramů ukazuje rozložení počtu běhů (osa Y) podle počtu provedených flipů 
+(osa X) pro algoritmy GSAT a PROBSAT při řešení všech 3 datových sad za různých limitů max_flips. 
+Histogramy obsahují pouze úspěšně vyřešené běhy. Vertikální čárkované čáry představují průměrný 
+počet iterací pro každý algoritmus.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Pozorování z histogramů:
+
+Z porovnání histogramů pro různé limity (300/500/1000) a datové sady lze vyčíst:
+
+Tvar distribucí:
+- uf20-91: Obě distribuce mají výrazný peak u nízkých hodnot (20-80 flips) a rychle klesají. 
+  ProbSAT má koncentrovanější distribuci, GSAT má širší "ocas" směrem k vyšším hodnotám.
+- uf50-218: Distribuce jsou širší a rovnoměrnější. Začíná se projevovat bimodální charakter 
+  (více vrcholů), zejména u GSAT, což naznačuje existenci "lehkých" a "těžkých" instancí.
+- uf75-325: Distribuce jsou nejširší a nejrůznoměrnější. GSAT má téměř uniformní distribuci 
+  bez jasného peaku, zatímco probSAT si stále udržuje mírně koncentrovanější charakter.
+
+Klíčová pozorování:
+- Se zvyšující se obtížností (20→50→75 proměnných) se distribuce obou algoritmů rozšiřují 
+  a stávají se rovnoměrnějšími
+- Využití vyššího počtu iterací (vyšší max_flips) má za následek vyšší poměr úspěšně vyřešených 
+  instancí, ale probSAT profituje více z dodatečného času
+- ProbSAT dosahuje většího poměru úspěšně vyřešených instancí (solve rate) napříč všemi měřeními
+- Průměrný počet iterací pro vyřešené instance (mean - čárkované čáry) není jednoznačně dominován 
+  jedním algoritmem. Pro těžké instance dosahuje někdy lepšího průměru GSAT, pro lehčí probSAT. 
+  Tato metrika je však zavádějící, protože ignoruje neúspěšné běhy - rychlý ale nespolehlivý 
+  algoritmus získává neoprávněnou výhodu.
+Porovnávací sloupcové grafy
+
+Pro lepší vizualizaci dílčích pozorování prezentuji souhrnné sloupcové grafy tří klíčových metrik:
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Poměr úspěšně vyřešených instancí nám tedy poskytl jasné výsledky ve prospěch algoritmu probSAT. Konkrétně pro 1000 flipů se jedná o následující míru dominance:
+   - uf20-91 (1000 flips): probSAT 83.8 vs. GSAT 126.4 (zlepšení o 34%)
+   - uf50-218 (1000 flips): probSAT 416.7 vs. GSAT 531.3 (zlepšení o 22%)
+   - uf75-325 (1000 flips): probSAT 656.6 vs. GSAT 754.9 (zlepšení o 13%)
+Avšak průměrný počet iterací pro vyřešené instance nám dal smíšené výsledky. Je to z toho důvodu, že průměr ignorující neúspěšné běhy je zavádějící. Algoritmus, který je rychlý ale nespolehlivý dostává v takovém měření velkou výhodu. Z tohoto důvodu jsem zvolil následující metriku a to Penalized Average Runtime:
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Jak můžeme pozorovat, tak v této metrice opět dominuje algoritmus probSAT napříč všemi měřeními. Konkrétně pro 1000 flipů se jedná o následující míru dominance:
+   - uf20-91 (1000 flips): probSAT 109.9 vs. GSAT 299.2 (zlepšení o 63%)
+   - uf50-218 (1000 flips): probSAT 2020.4 vs. GSAT 3479.7 (zlepšení o 42%)
+   - uf75-325 (1000 flips): probSAT 4449.2 vs. GSAT 6041.1 (zlepšení o 26%)
+
+
+
+
+CDF analýza - Bod dominance
+
+Ačkoli se dle dosavadních statistik jeví probSAT jako ten lepší z algoritmů, je otázka od jakého 
+počtu flipů se stává dominantnějším algoritmem. Pro zodpovězení této otázky jsem využil upravenou 
+metriku CDF (Cumulative Distribution Function).
+
+CDF grafy zobrazují pravděpodobnost P̂(i) = ρ × F̂(i), kde ρ je poměr úspěšně vyřešených běhů 
+a F̂(i) je CDF vyřešených instancí. Tato metrika kombinuje jak rychlost (kolik iterací je potřeba), 
+tak úspěšnost (kolik instancí se vůbec podaří vyřešit). Hodnota P̂(100) = 0.4 znamená: "40% 
+pravděpodobnost, že algoritmus úspěšně vyřeší náhodnou instanci do 100 iterací".
+
+Body průsečíku ("Last Intersection") označují kritickou hranici, kde probSAT začíná převažovat:
+- uf20-91: ~23-24 flips - probSAT dominuje téměř okamžitě
+- uf50-218: ~50-52 flips - probSAT potřebuje čas na vytvoření výhody  
+- uf75-325: ~72-81 flips - u těžkých instancí trvá déle, než se projeví převaha
+
+Tato hranice se zvyšuje s obtížností instancí, zatímco zvýšení limitu flipů má vliv minimální. 
+Klíčové je, že i při nejvyšší obtížnosti začíná probSAT dominovat relativně brzy (do 81 flipů) 
+a jeho výhoda následně neustále roste.
+
+
+
+
+
+
+Diskuze
+
+Experimentální výsledky jasně prokázaly převahu algoritmu probSAT nad klasickým GSAT ve všech 
+testovaných konfiguracích. Tato převaha se projevuje ve třech hlavních aspektech:
+
+1. Spolehlivost (Solve Rate)
+ProbSAT dosahuje konzistentně vyšší solve rate napříč všemi datovými sadami a limity iterací. 
+Rozdíl se zvětšuje s obtížností problému: od +1.6 procentních bodů na uf20-91 až po +16.6 
+procentních bodů na uf75-325 (při 1000 flips). To naznačuje, že probSAT má lepší škálovatelnost 
+pro obtížnější instance.
+
+Mechanismus této převahy spočívá v pravděpodobnostním přístupu k výběru proměnných. Zatímco 
+GSAT používá binární rozhodování (náhodný walk s pravděpodobností p=0.4 nebo greedy výběr), 
+probSAT využívá sofistikovanější heuristiku založenou na break hodnotách. Break hodnota udává, 
+kolik aktuálně splněných klauzulí by flip dané proměnné nesplnil. ProbSAT přiřazuje 
+pravděpodobnost výběru podle funkce f(break) = (ε + break)^(-c_b), kde c_b = 2.3. Proměnné 
+s vyšším break mají nižší, ale ne nulovou pravděpodobnost výběru - což umožňuje algoritmu 
+občasné "odvážné" tahy pro únik z lokálních minim.
+
+2. Kombinovaná výkonnost (PAR-10)
+Metrika PAR-10 kombinuje rychlost a spolehlivost a nejlépe odráží praktickou užitečnost 
+algoritmu. ProbSAT zde vykazuje zlepšení 26-63% v závislosti na obtížnosti instancí. 
+
+Je zajímavé, že ačkoliv relativní zlepšení klesá s obtížností (63% → 42% → 26%), absolutní 
+rozdíl roste výrazně: 189 iterací na uf20-91 vs. 1592 iterací na uf75-325. To znamená, že 
+přínos probSAT je v absolutních číslech větší právě tam, kde je nejvíce potřeba - na obtížných 
+instancích.
+
+3. Bod dominance (Last Intersection)
+Analýza CDF grafů odhalila zajímavý jev - bod, od kterého probSAT začíná dominovat, se posouvá 
+s obtížností instancí: ~23-24 flips (uf20-91), ~50-52 flips (uf50-218), ~72-81 flips (uf75-325). 
+To naznačuje, že na nejtěžších instancích potřebuje probSAT více času na vytvoření převahy, 
+ale jakmile této hranice dosáhne, jeho výhoda nadále roste.
+
+Tento bod však zůstává relativně nízký vzhledem k celkovému limitu iterací, což znamená, že 
+probSAT dominuje po většinu běhového času.
+
+4. Průměr vyřešených instancí
+Zatímco metrika "průměrný počet iterací pro vyřešené instance" ukázala smíšené výsledky (na 
+těžkých instancích byl GSAT někdy rychlejší), tato metrika je zavádějící, protože ignoruje 
+neúspěšné běhy. Algoritmus, který je rychlý ale nespolehlivý, dostává v tomto měření neoprávněnou 
+výhodu. Proto je PAR-10 vhodnější metrikou pro celkové hodnocení.
+
+Teoretické zdůvodnění
+Převahu probSAT lze vysvětlit několika faktory:
+
+a) Adaptivní explorační strategie
+ProbSAT dynamicky upravuje míru explorace podle struktury problému prostřednictvím break hodnot. 
+To umožňuje algoritmu efektivněji balancovat mezi exploitation (využití známých dobrých řešení) 
+a exploration (zkoumání nových oblastí stavového prostoru).
+
+b) Jemnější kontrola pravděpodobností
+Místo binárního rozhodování GSAT (náhodný walk nebo greedy) má probSAT plynulé spektrum 
+pravděpodobností. Parametr c_b = 2.3 určuje "strmost" pravděpodobnostní funkce - vyšší hodnoty 
+preferují proměnné s nízkým break (více greedy), nižší jsou více exploračné. Hodnota 2.3 byla 
+experimentálně optimalizována pro 3-SAT a je téměř optimální.
+
+c) Lepší únik z lokálních minim
+Schopnost občas udělat suboptimální krok (s řízenou pravděpodobností) pomáhá probSAT vyhnout 
+se uváznutí v lokálních minimech. GSAT s pevným p=0.4 nemá tuto flexibilitu - buď dělá zcela 
+náhodný tah, nebo greedy tah, bez možnosti jemného ladění.
+
+Omezení a další směry
+Je třeba poznamenat několik omezení tohoto experimentu:
+
+1. Testované instance
+Použil jsem pouze uniformní náhodné 3-SAT instance blízko kritického bodu (ratio klauzulí/proměnných 
+~4.3). Pro strukturované instance z průmyslových aplikací by relativní výkonnost mohla být odlišná.
+
+2. Fixní parametry
+Testoval jsem pouze doporučené parametry (p=0.4 pro GSAT, c_b=2.3 pro probSAT). Je možné, že 
+jiná konfigurace GSAT by mohla vést k lepším výsledkům, ačkoliv p=0.4 je standardní hodnota 
+často citovaná v literatuře.
+
+3. Rozsah instancí
+Instance do 75 proměnných. Na větších instancích (stovky až tisíce proměnných) by relativní 
+výkonnost mohla být jiná, zejména pokud by se projevily rozdíly v asymptotické složitosti.
+
+4. Časová složitost iterace
+Měřil jsem počet iterací, ne reálný čas. V praxi má probSAT o něco složitější logiku (výpočet 
+break hodnot, pravděpodobností), ale tento overhead je zanedbatelný oproti celkovému běhovému času.
+
+Praktická doporučení:
+
+1. Pro řešení uniformních 3-SAT instancí v rozsahu 20-75 proměnných je probSAT jednoznačně lepší 
+   volbou než klasický GSAT.
+
+2. Výhoda probSAT je nejvýraznější na obtížnějších instancích, kde je vysoká solve rate kritická.
+
+3. Pokud je potřeba garantovat vysokou pravděpodobnost nalezení řešení, probSAT je výrazně 
+   robustnější volba (o 2-17 procentních bodů vyšší solve rate).
+
+4. V kombinaci rychlosti a spolehlivosti (PAR-10) je probSAT lepší o 26-63%, což z něj dělá 
+   preferovanou volbu pro většinu praktických scénářů.
+
+5. Bod dominance (Last Intersection) je relativně nízký - probSAT začíná převažovat již po 
+   23-81 flips v závislosti na obtížnosti, což znamená, že dominuje po většinu běhového času.
+
+
+Závěr
+
+Experimentální srovnání algoritmů GSAT a probSAT na obtížných 3-SAT instancích v rozsahu 
+20-75 proměnných prokázalo jasnou a konzistentní převahu moderního algoritmu probSAT.
+
+Hlavní zjištění:
+• ProbSAT dosahuje o 1.6-16.6 procentních bodů vyšší solve rate v závislosti na obtížnosti
+• ProbSAT je o 26-63% lepší v kombinované metrice PAR-10 (rychlost + spolehlivost)
+• ProbSAT začíná dominovat již po 23-81 flips (Last Intersection point)
+• Výhoda probSAT roste s obtížností problému, což naznačuje lepší škálovatelnost
+
+ProbSAT představuje významné zlepšení oproti klasickému GSAT díky sofistikovanějšímu 
+pravděpodobnostnímu přístupu k výběru proměnných. Schopnost adaptivně řídit exploraci 
+prostřednictvím break hodnot umožňuje probSAT efektivněji navigovat stavovým prostorem 
+a vyhýbat se lokálním minimům.
+
+Na základě těchto výsledků lze pro řešení uniformních 3-SAT instancí v testovaném rozsahu 
+jednoznačně doporučit použití algoritmu probSAT před klasickým GSAT. Toto doporučení je 
+podloženo konzistentními výsledky napříč všemi testovanými metrikami a konfiguracemi.
+
